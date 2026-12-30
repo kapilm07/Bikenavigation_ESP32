@@ -18,10 +18,70 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
                  @preconcurrency MKLocalSearchCompleterDelegate {
     @Published var suggestions: [MKLocalSearchCompletion] = []
     private let completer = MKLocalSearchCompleter()
+    @Published var profile = UserDefaults.standard.integer(forKey:"displayProfile") {
+        didSet { UserDefaults.standard.set(profile,forKey:"displayProfile") }
+    }
+    @Published var vivid = !UserDefaults.standard.bool(forKey:"softPalette") {
+        didSet { UserDefaults.standard.set(!vivid,forKey:"softPalette") }
+    }
+    private var report: Forecast?
+    private var chartRequested = false
+    private var chartShowing = false
+    func testColours() {
+        guard !active else { return }
+        queuedCard = nil
+        chartRequested = true
+        chartShowing = true
+    }
+    private func colourChart() {
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        f.opaque = true
+        f.preferredRange = .standard
+        let image = UIGraphicsImageRenderer(size:CGSize(width:320,height:240),format:f).image { _ in
+            UIColor.black.setFill()
+            UIRectFill(CGRect(x:0,y:0,width:320,height:240))
+            func label(_ s:String,_ x:Int,_ y:Int,_ size:CGFloat) {
+                (s as NSString).draw(at:CGPoint(x:CGFloat(x),y:CGFloat(y)),withAttributes:[.font:UIFont.boldSystemFont(ofSize:size),.foregroundColor:UIColor.white])
+            }
+            label("ZARAA  /  COLOUR CHECK",12,8,18)
+            label("01   iPhone JPEG",12,38,13)
+            label("02   TFT native",12,122,13)
+            let colours:[UIColor] = [.red,.green,.blue,.yellow,.cyan,.white]
+            for i in 0..<6 {
+                colours[i].setFill()
+                for y in [58,144] {
+                    UIBezierPath(roundedRect:CGRect(x:CGFloat(12+i*50),y:CGFloat(y),width:46,height:44),cornerRadius:5).fill()
+                }
+                label(["R","G","B","Y","C","W"][i],29+i*50,194,15)
+            }
+            label("Compare both rows on the display",12,218,12)
+        }
+        preview = image
+        send(image,chart:true)
+    }
+    private func drawWeather(at x:CGFloat, y:CGFloat) {
+        guard weatherOn else { return }
+        let r = CGRect(x:x,y:y,width:72,height:28)
+        UIColor(red:0.025,green:0.075,blue:0.14,alpha:1).setFill()
+        UIBezierPath(roundedRect:r,cornerRadius:9).fill()
+        let c = report?.current.weather_code ?? -1
+        var symbol = "cloud"
+        if c == 0 { symbol = nightMode ? "moon.fill" : "sun.max.fill" }
+        else if c >= 95 { symbol = "cloud.bolt.fill" }
+        else if (71...77).contains(c) || (85...86).contains(c) { symbol = "cloud.snow.fill" }
+        else if c >= 51 { symbol = "cloud.rain.fill" }
+        else if c >= 45 { symbol = "cloud.fog.fill" }
+        else if c > 0 { symbol = "cloud.fill" }
+        let tint: UIColor = c == 0 ? .yellow : .cyan
+        UIImage(systemName:symbol)?.withTintColor(tint,renderingMode:.alwaysOriginal).draw(in:CGRect(x:x+6,y:y+5,width:18,height:18))
+        let t = report.map { "\(Int($0.current.temperature_2m.rounded()))°" } ?? "—"
+        (t as NSString).draw(at:CGPoint(x:x+28,y:y+4),withAttributes:[.font:UIFont.boldSystemFont(ofSize:16),.foregroundColor:UIColor.white])
+    }
     private var lastFix: CLLocation?
     private var shown = 0.0
     private var offCount = 0
-    @Published var zoom = 0
+    @Published var zoom = 0 { didSet { lastFrame = .distantPast } }
     private var pace = 0.25   // seconds per metre
     @Published var status = "Ready"
     @Published var linked = false
@@ -65,9 +125,11 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
     @Published var weatherOn = UserDefaults.standard.bool(forKey:"weather") {
         didSet {
             UserDefaults.standard.set(weatherOn,forKey:"weather")
+            report = nil
             weather = ""
             lastWeather = .distantPast
             if weatherOn, let l = location.location { updatePlace(l) }
+            if !active && linked { card(idleTitle) }
         }
     }
     var active: Bool { ride != nil }
@@ -136,8 +198,13 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
             do {
                 let url = URL(string:"https://api.open-meteo.com/v1/forecast?latitude=\(a)&longitude=\(b)&current=temperature_2m,weather_code")!
                 let (d,_) = try await URLSession.shared.data(from:url)
-                if weatherOn { weather = try JSONDecoder().decode(Forecast.self,from:d).title }
-            } catch { weather = "Weather unavailable"; lastWeather = Date().addingTimeInterval(-840) }
+                if weatherOn {
+                    let fresh = try JSONDecoder().decode(Forecast.self,from:d)
+                    report = fresh
+                    weather = fresh.title
+                    if !active && linked && !chartShowing { card(idleTitle) }
+                }
+            } catch { report = nil; weather = "Weather unavailable"; lastWeather = Date().addingTimeInterval(-840) }
         }
     }
     func suggest(_ text: String) {
@@ -228,6 +295,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         }
         queuedCard = nil
         lastGPS = .distantPast
+        chartRequested = false
         ride = Ride(name:destination?.name ?? "Free ride")
         heading = nil
         lastFix = nil
@@ -360,6 +428,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         }
         guard pending.isEmpty, Date().timeIntervalSince(drained) > 0.12 else { return }
         if waiting && Date().timeIntervalSince(drained) < 1.2 { return }
+        if chartRequested && !active && linked { chartRequested = false; colourChart(); return }
         if let title = queuedCard { queuedCard = nil; card(title); return }
         guard active else { return }
         let interval = speedNow < 4 ? 1.5 : (speedNow < 25 ? 0.55 : 0.31)
@@ -377,6 +446,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         return theme == 2 || (theme == 0 && (hour >= 18 || hour < 6))
     }
     func card(_ title: String?) {
+        chartShowing = false
         if !pending.isEmpty || Date().timeIntervalSince(drained) < 0.12 || (waiting && Date().timeIntervalSince(drained) < 1.2) {
             queuedCard = title
             return
@@ -394,6 +464,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
                 style.lineBreakMode = .byTruncatingTail
                 (s as NSString).draw(in:CGRect(x:5,y:y,width:310,height:size*1.4),withAttributes:[.font:UIFont.boldSystemFont(ofSize:size),.foregroundColor:color,.paragraphStyle:style])
             }
+            drawWeather(at:241,y:7)
             if let title {
                 label("Z A R A A",67,30,.systemBlue)
                 label(title,124,23,ink)
@@ -493,7 +564,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         format.preferredRange = .standard
         // auto zoom: closer near turns, wider when fast. Taps shift it.
         let auto = !autoZoom ? 2 : left < 80 ? 3 : speed > 8 ? 1 : 2
-        let scale = [0.5, 0.8, 1.2, 1.8, 2.6][max(0, min(4, auto + zoom))]
+        let scale = [0.3,0.5,0.8,1.2,1.8,2.6,3.5,4.6][auto + zoom + 1]
         let k = MKMetersPerMapPointAtLatitude(latitude) * scale
         let h = shown * .pi / 180
         let night = nightMode
@@ -530,8 +601,10 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         return UIGraphicsImageRenderer(size: CGSize(width: 320, height: 240), format: format).image { _ in
             fill(CGRect(x: 0, y: 0, width: 320, height: 240), land)
             for r in roads { line(r.pts, (r.major ? 18 : 12) + 3, casing) }
-            for r in roads { line(r.pts, r.major ? 18 : 12, r.major && !night ? UIColor(red: 1, green: 0.85, blue: 0.35, alpha: 1) : street) }
-            for s in steps.dropFirst(max(0, index - 1)).prefix(16) { line(points(s), 9, .systemBlue) }
+            for r in roads { line(r.pts, r.major ? 18 : 12, r.major && !night ? (vivid ? UIColor(red:1,green:0.86,blue:0,alpha:1) : UIColor(red:1,green:0.85,blue:0.35,alpha:1)) : street) }
+            let visible = steps.dropFirst(max(0,index-1)).prefix(16)
+            for s in visible { line(points(s),12,.white) }
+            for s in visible { line(points(s),8,UIColor(red:0.01,green:0.32,blue:0.96,alpha:1)) }
             if index + 1 < steps.count {
                 let arrow = Array(head(points(steps[index]).reversed(), 22).reversed()) + head(points(steps[index + 1]), 22)
                 line(arrow, 5, .white)
@@ -540,7 +613,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
                 UIBezierPath(ovalIn: CGRect(x: tip.x - 6, y: tip.y - 6, width: 12, height: 12)).fill()
             }
             // street names, without overlaps
-            var used: [CGRect] = [], names = Set<String>()
+            var used: [CGRect] = [CGRect(x:132,y:125,width:56,height:63),CGRect(x:0,y:135,width:70,height:62),CGRect(x:236,y:60,width:84,height:39)], names = Set<String>()
             var here = "", best = 30.0
             for r in roads {
                 guard let name = r.name else { continue }
@@ -566,31 +639,43 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
             UIColor.white.setStroke(); rider.lineWidth = 4; rider.stroke()
             UIColor.blue.setFill(); rider.fill()
 
-            fill(CGRect(x: 0, y: 0, width: 320, height: 56), UIColor(red: 0, green: 0.35, blue: 0.22, alpha: 1))
-            symbol(arrived ? "mappin" : icon(turn(at: index)), CGRect(x: 10, y: 10, width: 36, height: 36))
-            text(arrived ? "Arrived" : left >= 1000 ? String(format: "%.1f km", left / 1000) : "\(Int(left / 10) * 10) m",
-                 58, 2, 250, 25, .white)
-            text(cue.instruction, 58, 34, 256, 15, .white)
-            if index + 2 < steps.count, steps[index + 1].distance < 150 {
-                text("then", 244, 8, 36, 13, .white)
-                symbol(icon(turn(at: index + 1)), CGRect(x: 284, y: 6, width: 24, height: 24))
+            let navy = UIColor(red:0.015,green:0.05,blue:0.105,alpha:1)
+            let mint = UIColor(red:0.18,green:1,blue:0.78,alpha:1)
+            fill(CGRect(x:0,y:0,width:320,height:59),navy)
+            fill(CGRect(x:0,y:58,width:320,height:2),mint)
+            let box = CGRect(x:6,y:6,width:46,height:46)
+            UIColor(red:0.01,green:0.30,blue:0.94,alpha:1).setFill()
+            UIBezierPath(roundedRect:box,cornerRadius:12).fill()
+            symbol(icon(turn(at:index)),box.insetBy(dx:6,dy:6))
+            let dist = left >= 1000 ? km(left) : "\(max(1,Int(left.rounded()))) m"
+            text(dist,61,0,166,27,mint)
+            text(cue.instruction,61,34,254,15,.white)
+            if index+2 < steps.count && steps[index+1].distance < 150 {
+                text("THEN",238,11,40,11,.white)
+                symbol(icon(turn(at:index+1)),CGRect(x:282,y:5,width:23,height:23))
             }
-            UIColor.white.setFill()
-            UIBezierPath(ovalIn: CGRect(x: 6, y: 155, width: 42, height: 42)).fill()
-            text("\(Int(speed * 3.6))", speed * 3.6 < 9.5 ? 21 : 16, 159, 30, 18, .black)
-            text("km/h", 15, 180, 30, 10, .black)
-
-            fill(CGRect(x: 0, y: 202, width: 320, height: 38), night ? .black : .white)
-            let secs = remain * pace
-            let eta = Date().addingTimeInterval(secs).formatted(date: .omitted, time: .shortened)
-            text("\(Int(secs / 60) + 1) min  \(String(format: "%.1f", remain / 1000)) km  ETA \(eta)", 8, 204, 308, 16, ink)
-            text(here, 8, 224, 210, 11, ink)
-            text("© OpenStreetMap", 222, 226, 98, 9, .gray)
+            drawWeather(at:241,y:66)
+            let gauge = CGRect(x:6,y:140,width:58,height:51)
+            navy.setFill()
+            UIBezierPath(roundedRect:gauge,cornerRadius:13).fill()
+            let number = "\(Int(speed*3.6))" as NSString
+            let attr:[NSAttributedString.Key:Any] = [.font:UIFont.monospacedDigitSystemFont(ofSize:24,weight:.bold),.foregroundColor:UIColor.white]
+            number.draw(at:CGPoint(x:35-number.size(withAttributes:attr).width/2,y:141),withAttributes:attr)
+            text("km/h",20,171,40,12,mint)
+            fill(CGRect(x:0,y:197,width:320,height:43),navy)
+            fill(CGRect(x:0,y:197,width:320*CGFloat(progress),height:3),mint)
+            let secs = remain*pace
+            let eta = Date().addingTimeInterval(secs).formatted(date:.omitted,time:.shortened)
+            text("\(Int(ceil(secs/60))) min",9,201,83,16,mint)
+            text(km(remain),95,201,89,16,.white)
+            text("ETA "+eta,185,201,134,15,.white)
+            text(here,9,223,192,11,.white)
+            text("© OpenStreetMap",212,223,107,10,.lightGray)
         }
     }
 
     // MARK: Bluetooth
-    private func send(_ image: UIImage) {
+    private func send(_ image: UIImage, chart: Bool = false) {
         guard let device, writer != nil, pending.isEmpty else { return }
         var bytes: Data?
         for q: CGFloat in [0.6,0.45,0.32,0.2,0.1] {
@@ -604,7 +689,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         waiting = acknowledged
         let size = device.maximumWriteValueLength(for: .withoutResponse) - 1
         guard size > 0 else { return }
-        pending = [Data([1, UInt8(jpg.count & 255), UInt8(jpg.count >> 8)])]
+        pending = [Data([4,UInt8(clamping:profile)]),Data([5,chart ? 1 : 0]),Data([1, UInt8(jpg.count & 255), UInt8(jpg.count >> 8)])]
         for start in stride(from: 0, to: jpg.count, by: size) {
             pending.append(Data([2]) + jpg.subdata(in: start..<min(start + size, jpg.count)))
         }
@@ -653,6 +738,8 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         waiting = false
         acknowledged = false
         queuedCard = nil
+        chartShowing = false
+        chartRequested = false
     }
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData: [String: Any], rssi: NSNumber) {
