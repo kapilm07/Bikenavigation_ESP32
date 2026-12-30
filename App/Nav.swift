@@ -97,7 +97,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
     private var pending: [Data] = []
 
     @Published var destination: MKMapItem?
-    private var steps: [MKRoute.Step] = []
+    private var steps: [Step] = []
     private var index = 0
     private var routing = false
     private var lastRoute = Date.distantPast
@@ -108,7 +108,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
 
     @Published var garage = Garage.load("garage",as:Garage.self) ?? Garage()
     @Published var ride: Ride?
-    @Published var options = [MKRoute]()
+    @Published var options = [Route]()
     @Published var choice = 0
     @Published var city = "Locating…"
     @Published var weather = ""
@@ -133,7 +133,7 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         }
     }
     var active: Bool { ride != nil }
-    var routeChoice: MKRoute? { options.indices.contains(choice) ? options[choice] : nil }
+    var routeChoice: Route? { options.indices.contains(choice) ? options[choice] : nil }
     private var activity: Activity<Trip>?
     private var lastLive = Date.distantPast, lastSave = Date.distantPast, lastWeather = Date.distantPast
     private var cityFix: CLLocation?
@@ -254,24 +254,23 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         lastRoute = Date()
         routing = true
         status = active ? "Rerouting…" : "Finding routes…"
-        let req = MKDirections.Request()
-        req.source = MKMapItem(location:here,address:nil)
-        req.destination = dest
-        req.transportType = .automobile
-        req.requestsAlternateRoutes = !active
+        let course: Double? = active && here.speed > 2 && here.course >= 0 ? here.course : nil
+        let alternatives = !active
         Task {
-            let found = (try? await MKDirections(request:req).calculate().routes) ?? []
+            let found = (try? await Router.routes(from: here.coordinate, to: dest.location.coordinate,
+                                                  heading: course, alternatives: alternatives)) ?? []
             guard id == requestID else { return }
             routing = false
-            options = found.filter { $0.steps.contains { $0.polyline.pointCount > 1 && $0.distance > 0 } }
+            // keep the current route if a reroute fails
+            guard !found.isEmpty else { status = "Route server unavailable"; return }
+            options = found
             choice = 0
-            guard !options.isEmpty else { status = "Route unavailable"; return }
             if active { install() } else { status = "Choose a route" }
         }
     }
     private func install() {
         guard let r = routeChoice else { return }
-        steps = r.steps.filter { $0.polyline.pointCount > 1 && $0.distance > 0 }
+        steps = r.steps
         index = 0
         offCount = 0
         pace = r.expectedTravelTime / max(1,r.distance)
@@ -409,8 +408,9 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         let next = index+1 < steps.count ? steps[index+1].instructions : "Destination ahead"
         let distance = current.left >= 1000 ? km(current.left) : "\(Int(current.left)) m"
         let lost = offCount >= 3
+        if !lost && !routing { status = "Navigating" }
         if lost && !routing && status == "Navigating" { status = "Off route" }
-        cue = .init(arrow:lost ? "arrow.triangle.2.circlepath" : icon(turn(at:index)),distance:lost ? "—" : distance,instruction:lost ? status : (next.isEmpty ? "Continue" : next),footer:"\(km(remain)) · \(Int(ceil(remain*pace/60))) min · ETA \(eta)")
+        cue = .init(arrow:lost ? "arrow.triangle.2.circlepath" : arrow(at:index),distance:lost ? "—" : distance,instruction:lost ? status : (next.isEmpty ? "Continue" : next),footer:"\(km(remain)) · \(Int(ceil(remain*pace/60))) min · ETA \(eta)")
         progress = min(1,max(0,1-remain/max(1,routeChoice?.distance ?? remain)))
         updateLive()
     }
@@ -498,11 +498,9 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         send(image)
     }
 
-    private func points(_ step: MKRoute.Step) -> [MKMapPoint] {
-        Array(UnsafeBufferPointer(start: step.polyline.points(), count: step.polyline.pointCount))
-    }
+    private func points(_ step: Step) -> [MKMapPoint] { step.pts }
 
-    private func measure(_ p: MKMapPoint, _ step: MKRoute.Step)
+    private func measure(_ p: MKMapPoint, _ step: Step)
         -> (off: Double, left: Double, near: MKMapPoint) {
         let pts = points(step)
         var best = (off: Double.greatestFiniteMagnitude, left: 0.0, near: p)
@@ -541,14 +539,19 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
         return atan2(b.x - a.x, a.y - b.y) * 180 / .pi
     }
 
-    private func turn(at i: Int) -> Double {
-        guard i + 1 < steps.count else { return 0 }
-        return (bearing(points(steps[i + 1])) - bearing(points(steps[i]).reversed()) - 180)
-            .remainder(dividingBy: 360)
-    }
-    private func icon(_ t: Double) -> String {
-        abs(t) > 150 ? "arrow.uturn.left" : t > 55 ? "arrow.turn.up.right" : t < -55 ? "arrow.turn.up.left"
-            : t > 20 ? "arrow.up.right" : t < -20 ? "arrow.up.left" : "arrow.up"
+    // arrow for the manoeuvre at the end of step i
+    private func arrow(at i: Int) -> String {
+        guard i + 1 < steps.count else { return "mappin" }
+        switch steps[i + 1].type {
+        case 10, 11: return "arrow.turn.up.right"
+        case 14, 15: return "arrow.turn.up.left"
+        case 9, 18, 20, 23, 37: return "arrow.up.right"
+        case 16, 19, 21, 24, 38: return "arrow.up.left"
+        case 12: return "arrow.uturn.right"
+        case 13: return "arrow.uturn.left"
+        case 26: return "arrow.clockwise"
+        default: return "arrow.up"
+        }
     }
     private func gap(_ p: MKMapPoint, _ a: MKMapPoint, _ b: MKMapPoint) -> Double {
         let dx = b.x - a.x, dy = b.y - a.y
@@ -646,13 +649,13 @@ final class Nav: NSObject, ObservableObject, @preconcurrency CLLocationManagerDe
             let box = CGRect(x:6,y:6,width:46,height:46)
             UIColor(red:0.01,green:0.30,blue:0.94,alpha:1).setFill()
             UIBezierPath(roundedRect:box,cornerRadius:12).fill()
-            symbol(icon(turn(at:index)),box.insetBy(dx:6,dy:6))
+            symbol(arrow(at:index),box.insetBy(dx:6,dy:6))
             let dist = left >= 1000 ? km(left) : "\(max(1,Int(left.rounded()))) m"
             text(dist,61,0,166,27,mint)
             text(cue.instruction,61,34,254,15,.white)
             if index+2 < steps.count && steps[index+1].distance < 150 {
                 text("THEN",238,11,40,11,.white)
-                symbol(icon(turn(at:index+1)),CGRect(x:282,y:5,width:23,height:23))
+                symbol(arrow(at:index+1),CGRect(x:282,y:5,width:23,height:23))
             }
             drawWeather(at:241,y:66)
             let gauge = CGRect(x:6,y:140,width:58,height:51)
