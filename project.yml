@@ -1,0 +1,50 @@
+name: RideNav
+options:
+  deploymentTarget:
+    iOS: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "2.4.0"
+    CURRENT_PROJECT_VERSION: "24"
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  RideNav:
+    type: application
+    platform: iOS
+    sources: [App, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bikenav.app
+    info:
+      path: Generated/App.plist
+      properties:
+        CFBundleDisplayName: RideNav
+        UILaunchScreen: {}
+        NSLocationWhenInUseUsageDescription: Show your position, record rides and guide you while riding.
+        NSBluetoothAlwaysUsageDescription: Send navigation to your ZARAA display and receive zoom taps.
+        UIBackgroundModes: [location, bluetooth-central]
+        NSSupportsLiveActivities: true
+    dependencies:
+      - target: RideLive
+        embed: true
+  RideLive:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bikenav.app.RideLive
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: Generated/Live.plist
+      properties:
+        CFBundleDisplayName: RideNav Live
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+schemes:
+  RideNav:
+    build:
+      targets:
+        RideNav: all
