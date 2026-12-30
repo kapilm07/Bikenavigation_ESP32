@@ -289,7 +289,22 @@ struct Dashboard: View {
                     Text(nav.acknowledged ? "Frame confirmation active" : "Standard BLE mode").font(.caption)
                     Text("Last encoded frame  ·  \(nav.frameBytes) / 30,000 bytes").font(.caption.monospacedDigit())
                 } header: { Text("ZARAA  /  Live preview") }
+                if !nav.active {
+                    Section("Panel colour") {
+                        Picker("Colour order",selection:$nav.profile) {
+                            Text("Original RGB").tag(0)
+                            Text("BGR").tag(1)
+                            Text("RGB · swap bytes").tag(2)
+                            Text("BGR · swap bytes").tag(3)
+                        }.onChange(of:nav.profile) { if nav.linked { nav.testColours() } }
+                        Button("Compare colour bars") { nav.testColours() }.disabled(!nav.linked)
+                        Text("Match both rows on the TFT to red, green, blue, yellow, cyan and white. Start with Original RGB.").font(.caption)
+                    }
+                }
                 Section("Navigation display") {
+                    Toggle("Vivid yellow roads",isOn:$nav.vivid)
+                    Toggle("Weather tile",isOn:$nav.weatherOn)
+                    Text("Weather uses Open-Meteo with location rounded to 0.1°.").font(.caption)
                     Picker("Layout",selection:$nav.mode) {
                         Text("Map").tag(0)
                         Text("Arrow").tag(1)
@@ -303,7 +318,7 @@ struct Dashboard: View {
                     Toggle("Auto zoom",isOn:$nav.autoZoom)
                     Stepper("Map zoom  \(nav.zoom)",value:$nav.zoom,in:-2...2)
                 }
-                Text("Tap the TFT to zoom in. Hold to zoom out. Free rides show distance and speed.").font(.footnote).foregroundStyle(.secondary)
+                Text("Drag one finger toward the centre to zoom in or toward an edge to zoom out. Tap and hold controls also work. Free rides show distance and speed.").font(.footnote).foregroundStyle(.secondary)
             }.navigationTitle("Device")
         }
     }
