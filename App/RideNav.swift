@@ -245,7 +245,7 @@ struct Dashboard: View {
                         }
                     }
                 }
-                Text("Car routes · Check motorcycle access").font(.caption)
+                Text("Motorcycle routes · No live traffic").font(.caption)
                 Button { nav.start() } label: { Text("Start navigation").primaryAction() }.buttonStyle(.glassProminent).tint(.electric)
             }
         }.panel()
@@ -344,7 +344,7 @@ struct Dashboard: View {
                     Link("Weather data by Open-Meteo",destination:URL(string:"https://open-meteo.com/")!)
                 }
                 Section("Privacy") {
-                    Text("Rides are saved on this iPhone. Apple Maps handles routing. The ZARAA map requests nearby streets from Overpass using your coordinates.")
+                    Text("Rides are saved on this iPhone. Routes come from the FOSSGIS Valhalla server, which receives your start and destination coordinates. Apple provides search and the in-app map. The ZARAA map requests nearby streets from Overpass using your coordinates.")
                     Link("© OpenStreetMap contributors",destination:URL(string:"https://www.openstreetmap.org/copyright")!)
                     Button("Clear recent destinations",role:.destructive) { nav.garage.recent = []; nav.save() }
                     Link("iPhone permissions",destination:URL(string:UIApplication.openSettingsURLString)!)
